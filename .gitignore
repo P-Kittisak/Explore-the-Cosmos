@@ -2,4 +2,6 @@
 /target
 /dist
 /crates/web/dist
+/crates/web/template.html
+.playwright-mcp/
 *.log

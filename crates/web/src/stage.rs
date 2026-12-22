@@ -1,0 +1,245 @@
+//! เวที 3D: ผืนผ้าใบ ป้าย ตัวปรับค่า และการ์ดของจุดรายละเอียด
+
+use crate::article::Text;
+use crate::engine::{self, Report};
+use crate::route::{Route, base};
+use leptos::ev;
+use leptos::prelude::*;
+use te_content::{Rich, library};
+use te_scenes::{Control, Param};
+
+/// จุดที่เปิดอยู่ ใช้ร่วมกันระหว่างฉากกับรายการในบทความ
+#[derive(Clone, Copy)]
+pub struct OpenSpot(pub RwSignal<Option<usize>>);
+
+/// ชื่อและคำอธิบายของจุดลำดับที่ `i` (จุดรายละเอียดก่อน แล้วตามด้วยชั้นภายใน)
+fn spot_text(slug: &str, i: usize) -> Option<(String, Rich)> {
+    let t = library().topic(slug)?;
+    if let Some(s) = t.spots.get(i) {
+        return Some((s.title.clone(), s.note.clone()));
+    }
+    t.layers.get(i - t.spots.len()).map(|l| (l.name.clone(), l.note.clone()))
+}
+
+#[component]
+pub fn Stage(slug: Memo<String>, route: ReadSignal<Route>) -> impl IntoView {
+    let canvas = NodeRef::<leptos::html::Canvas>::new();
+    let marks = NodeRef::<leptos::html::Div>::new();
+    let calm = window().match_media("(prefers-reduced-motion: reduce)").ok().flatten().is_some_and(|m| m.matches());
+    let (playing, set_playing) = signal(!calm);
+    let (report, set_report) = signal(Report::default());
+    let (params, set_params) = signal(Vec::<Param>::new());
+    let values = RwSignal::new(Vec::<f32>::new());
+    let (broken, set_broken) = signal(None::<String>);
+    let open = RwSignal::new(None::<usize>);
+    provide_context(OpenSpot(open));
+
+    let show = move |slug: &str| {
+        if let Some(p) = library().topic(slug).and_then(|t| engine::with(|e| e.show(t))) {
+            values.set(p.iter().map(|p| p.default).collect());
+            set_params.set(p);
+        }
+    };
+    let fit = move || {
+        // แผงเนื้อหาบังด้านขวาบนจอกว้าง ส่วนจอแคบเวทีมีพื้นที่ของตัวเอง
+        let (Some(c), Some(p)) = (canvas.get_untracked(), document().get_element_by_id("panel")) else { return };
+        let (c, p) = (c.get_bounding_client_rect(), p.get_bounding_client_rect());
+        let side = p.left() > c.left() + 200.0 && p.top() < c.bottom() - 100.0;
+        let right = if side { (c.right() - p.left()).max(0.0) } else { 0.0 };
+        engine::with(|e| e.set_inset(right as f32, 0.0));
+    };
+    Effect::new(move |started: Option<bool>| {
+        let (Some(c), Some(m)) = (canvas.get(), marks.get()) else { return false };
+        if started != Some(true) {
+            let made = engine::start(
+                c,
+                m.into(),
+                &base(),
+                !calm,
+                Box::new(move |r| {
+                    if report.get_untracked() != r {
+                        set_report.set(r);
+                    }
+                }),
+                Box::new(move |i| open.update(|o| *o = if *o == Some(i) { None } else { Some(i) })),
+            );
+            if let Err(why) = made {
+                leptos::logging::warn!("เปิดฉาก 3D ไม่ได้: {why}");
+                set_broken.set(Some(why));
+                return true;
+            }
+        }
+        true
+    });
+    Effect::new(move |_| {
+        let s = slug.get();
+        open.set(None);
+        show(&s);
+    });
+    Effect::new(move |_| {
+        route.track();
+        // รอให้หน้าใหม่จัดวางเสร็จก่อนวัด
+        request_animation_frame(fit);
+    });
+    let resized = window_event_listener(ev::resize, move |_| fit());
+    on_cleanup(move || resized.remove());
+    Effect::new(move |_| {
+        // ชั้นภายในเห็นได้เฉพาะตอนผ่าดาว จึงเปิดให้เองเมื่อเลือกชั้น
+        let i = open.get();
+        let layer = i.is_some_and(|i| library().topic(&slug.get_untracked()).is_some_and(|t| i >= t.spots.len()));
+        let cut = params.get_untracked().first().is_some_and(|p| p.label == "มุมมอง");
+        if cut && i.is_some() {
+            let v = layer as u8 as f32;
+            values.update(|x| x[0] = v);
+            engine::with(|e| e.set(0, v));
+        }
+        engine::with(|e| e.focus(i));
+    });
+    Effect::new(move |_| {
+        let on = playing.get();
+        engine::with(|e| e.play(on));
+    });
+
+    let control = move |i: usize, p: Param| {
+        let now = move || values.with(|v| v.get(i).copied().unwrap_or(0.0));
+        let set = move |v: f32| {
+            values.update(|x| {
+                if let Some(s) = x.get_mut(i) {
+                    *s = v;
+                }
+            });
+            engine::with(|e| e.set(i, v));
+        };
+        match p.control {
+            Control::Slider { min, max, step, unit } => {
+                let digits = if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else if step >= 0.005 { 2 } else { 4 };
+                view! {
+                    <label class="slide">
+                        <span>{p.label} <output>{move || te_scenes::num(now(), digits)} " " {unit}</output></span>
+                        <input
+                            type="range"
+                            min=min
+                            max=max
+                            step=step
+                            prop:value=now
+                            on:input=move |e| set(event_target_value(&e).parse().unwrap_or(p.default))
+                        />
+                    </label>
+                }
+                .into_any()
+            }
+            Control::Toggle => view! {
+                <label class="check">
+                    <input type="checkbox" prop:checked=move || { now() > 0.5 } on:change=move |e| set(event_target_checked(&e) as u8 as f32) />
+                    <span>{p.label}</span>
+                </label>
+            }
+            .into_any(),
+            Control::Choice(options) if options.len() <= 2 => view! {
+                <div class="pick" role="group" aria-label=p.label>
+                    {options
+                        .iter()
+                        .enumerate()
+                        .map(|(k, o)| {
+                            view! {
+                                <button type="button" aria-pressed=move || (now() as usize == k).to_string() on:click=move |_| set(k as f32)>
+                                    {*o}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            }
+            .into_any(),
+            Control::Choice(options) => view! {
+                <label class="menu">
+                    <span>{p.label}</span>
+                    <select on:change=move |e| set(event_target_value(&e).parse().unwrap_or(0.0))>
+                        {options
+                            .iter()
+                            .enumerate()
+                            .map(|(k, o)| view! { <option value=k selected=move || now() as usize == k>{*o}</option> })
+                            .collect_view()}
+                    </select>
+                </label>
+            }
+            .into_any(),
+        }
+    };
+
+    view! {
+        <section class="stage" aria-label="แบบจำลอง 3 มิติ">
+            <canvas
+                node_ref=canvas
+                tabindex="0"
+                role="img"
+                aria-label=move || {
+                    let name = library().topic(&slug.get()).map_or("", |t| t.th.as_str());
+                    format!("แบบจำลอง 3 มิติ: {name} ลากหรือกดลูกศรเพื่อหมุน เลื่อนล้อหรือกด + และ - เพื่อซูม")
+                }
+            ></canvas>
+            <div class="marks" node_ref=marks></div>
+            <Show when=move || broken.get().is_some()>
+                <p class="broken">
+                    "เครื่องนี้แสดงฉาก 3 มิติไม่ได้ เพราะไม่มี WebGL2 เนื้อหาทั้งหมดยังอ่านได้ตามปกติ ลองเปิดด้วย Chrome, Edge, Firefox หรือ Safari รุ่นล่าสุด"
+                </p>
+            </Show>
+            <Show when=move || broken.get().is_none()>
+                <div class="deck">
+                    <dl class="reads">
+                        {move || {
+                            report
+                                .get()
+                                .readouts
+                                .into_iter()
+                                .map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> })
+                                .collect_view()
+                        }}
+                    </dl>
+                    <div class="knobs">
+                        <div class="play">
+                            <button
+                                type="button"
+                                aria-label=move || if playing.get() { "หยุดเวลา" } else { "เดินเวลา" }
+                                title=move || if playing.get() { "หยุดเวลา" } else { "เดินเวลา" }
+                                on:click=move |_| set_playing.update(|p| *p = !*p)
+                            >
+                                <svg viewBox="0 0 20 20" aria-hidden="true">
+                                    <path fill="currentColor" d=move || if playing.get() { "M5 3h4v14H5zM11 3h4v14h-4z" } else { "M5 3l12 7-12 7z" } />
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                aria-label="กลับมุมมองเริ่มต้น"
+                                title="กลับมุมมองเริ่มต้น"
+                                on:click=move |_| {
+                                    open.set(None);
+                                    engine::with(engine::Engine::reset);
+                                }
+                            >
+                                <svg viewBox="0 0 20 20" aria-hidden="true">
+                                    <path d="M4 10a6 6 0 1 1 2 4.5M4 16v-4h4" fill="none" stroke="currentColor" stroke-width="1.8" />
+                                </svg>
+                            </button>
+                        </div>
+                        {move || params.get().into_iter().enumerate().map(|(i, p)| control(i, p)).collect_view()}
+                    </div>
+                </div>
+            </Show>
+            {move || {
+                let i = open.get()?;
+                let (title, note) = spot_text(&slug.get(), i)?;
+                let slug = slug.get();
+                Some(
+                    view! {
+                        <aside class="card" aria-live="polite">
+                            <h2><i>{i + 1}</i> {title}</h2>
+                            <p><Text rich=note slug /></p>
+                            <button type="button" aria-label="ปิดรายละเอียด" on:click=move |_| open.set(None)>"✕"</button>
+                        </aside>
+                    },
+                )
+            }}
+        </section>
+    }
+}
