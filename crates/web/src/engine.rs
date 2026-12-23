@@ -270,7 +270,8 @@ impl Engine {
         self.goal.1 = (self.goal.1 + dy).clamp(-1.5, 1.5);
     }
 
-    fn zoom(&mut self, k: f32) {
+    /// มากกว่า 1 คือถอยออก น้อยกว่า 1 คือเข้าใกล้
+    pub fn zoom(&mut self, k: f32) {
         self.goal.2 = (self.goal.2 * k).clamp(self.camera.near, self.camera.far);
     }
 

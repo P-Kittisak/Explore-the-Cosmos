@@ -4,11 +4,13 @@ mod article;
 mod engine;
 mod gl;
 mod route;
+mod sheet;
 mod stage;
 
 use leptos::ev;
 use leptos::prelude::*;
 use route::{Route, link, topic_link};
+use sheet::{Grip, Sheet};
 use te_content::{Category, library};
 use wasm_bindgen::JsCast;
 
@@ -40,6 +42,7 @@ fn scene_of(route: &Route) -> &str {
 fn App() -> impl IntoView {
     let route = route::provide();
     let (searching, set_searching) = signal(false);
+    let sheet = RwSignal::new(Sheet::default());
     // หัวข้อที่ชี้อยู่ในหน้ารายการ ใช้แสดงตัวอย่างในฉาก
     let (hover, set_hover) = signal(None::<String>);
     let slug = Memo::new(move |_| {
@@ -52,6 +55,7 @@ fn App() -> impl IntoView {
         document().set_title(&r.title());
         set_hover.set(None);
         set_searching.set(false);
+        sheet.set(Sheet::Half);
         if let Some(p) = document().get_element_by_id("panel") {
             p.set_scroll_top(0);
         }
@@ -78,9 +82,10 @@ fn App() -> impl IntoView {
 
     view! {
         <a class="skip" href="#panel">"ข้ามไปที่เนื้อหา"</a>
-        <div class="app" data-page=kind>
+        <div class="app" data-page=kind data-sheet=move || sheet.get().name()>
             <Header route set_searching />
-            <stage::Stage slug route />
+            <stage::Stage slug route sheet />
+            <Grip sheet />
             <main id="panel" class="panel" tabindex="-1">
                 {move || match route.get() {
                     Route::Home => view! { <Home /> }.into_any(),
@@ -122,16 +127,18 @@ fn Header(route: ReadSignal<Route>, set_searching: WriteSignal<bool>) -> impl In
                     .map(|c| {
                         view! {
                             <a href=link(&format!("{}/", c.slug())) aria-current=move || here(c).then_some("page")>
+                                <Icon d=icon(c) />
                                 {c.title()}
                             </a>
                         }
                     })
                     .collect_view()}
                 <a href=link("sources/") aria-current=move || (route.get() == Route::Sources).then_some("page")>
+                    <Icon d="M10 7H5v6h4c0 3-1 4-3 5M20 7h-5v6h4c0 3-1 4-3 5" />
                     "แหล่งอ้างอิง"
                 </a>
             </nav>
-            <button type="button" class="find" on:click=move |_| set_searching.set(true)>
+            <button type="button" class="find" aria-label="ค้นหา" on:click=move |_| set_searching.set(true)>
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                     <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" />
                     <path d="M13 13l5 5" stroke="currentColor" stroke-width="1.8" />
@@ -140,6 +147,29 @@ fn Header(route: ReadSignal<Route>, set_searching: WriteSignal<bool>) -> impl In
                 <kbd>"/"</kbd>
             </button>
         </header>
+    }
+}
+
+/// ไอคอนในแถบเมนูล่างของจอแคบ
+fn icon(c: Category) -> &'static str {
+    match c {
+        Category::SolarSystem => {
+            "M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10M7.2 13.6C3.6 16 1.6 18 2.3 19s4.7-.2 10-3.5S21.9 7 21.5 5.5s-2.6-.5-5.6.9"
+        }
+        Category::Galaxies => {
+            "M12 12c0-2.5 3.5-3.5 5.5-1s1 7.5-4.5 8.5S2.5 17 2.5 10.5M12 12c0 2.5-3.5 3.5-5.5 1s-1-7.5 4.5-8.5S21.5 7 21.5 13.5"
+        }
+        Category::Phenomena => "M12 2v6M12 16v6M2 12h6M16 12h6M5 5l3.5 3.5M15.5 15.5L19 19M19 5l-3.5 3.5M8.5 15.5L5 19",
+        Category::Knowledge => "M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2c2-1.5 5-2 9-2V4c-4 0-7 .5-9 2v14",
+    }
+}
+
+#[component]
+fn Icon(d: &'static str) -> impl IntoView {
+    view! {
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d=d fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
     }
 }
 
@@ -251,6 +281,7 @@ fn Search(close: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
                         placeholder="ชื่อไทย อังกฤษ หรือรหัส เช่น M31"
                         aria-label="คำค้นหา"
                         autocomplete="off"
+                        enterkeyhint="search"
                         on:input=move |e| set_query.set(event_target_value(&e))
                     />
                     <button type="button" on:click=move |_| close()>"ปิด"</button>
